@@ -1,0 +1,65 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Video {
+  id          String   @id @default(uuid())
+  title       String
+  description String?
+  status      String   @default("pending")
+  sourcePath  String?
+  manifestUrl String?
+  duration    Int?
+  thumbnails  Json?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  renditions Rendition[]
+
+  @@map("videos")
+}
+
+model Rendition {
+  id       String @id @default(uuid())
+  videoId  String
+  quality  String
+  codec    String
+  bitrate  Int
+  filePath String
+  status   String @default("pending")
+  video    Video  @relation(fields: [videoId], references: [id])
+
+  @@map("renditions")
+}
+
+model Stream {
+  id          String    @id @default(uuid())
+  title       String
+  streamKey   String    @unique
+  status      String    @default("offline")
+  ingestUrl   String
+  playbackUrl String?
+  startedAt   DateTime?
+  endedAt     DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@map("streams")
+}
+
+model UploadSession {
+  id              String   @id @default(uuid())
+  videoId         String
+  totalChunks     Int
+  chunkSize       Int
+  receivedChunks  Json     @default("[]")
+  status          String   @default("pending")
+  expiresAt       DateTime
+  createdAt       DateTime @default(now())
+
+  @@map("upload_sessions")
+}

@@ -1,0 +1,15 @@
+{
+  "name": "@media/queue",
+  "version": "1.0.0",
+  "main": "src/jobs.js",
+  "types": "src/jobs.ts",
+  "scripts": {
+    "build": "tsc"
+  },
+  "dependencies": {
+    "bullmq": "^5.0.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.0.0"
+  }
+}
