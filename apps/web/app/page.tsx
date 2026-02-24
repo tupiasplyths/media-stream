@@ -6,6 +6,7 @@ export default function Home() {
       <h1>Media Streaming Platform</h1>
       <nav>
         <Link href="/upload">Upload Video</Link>
+        <Link href="/videos">Browse Videos</Link>
       </nav>
       <main>
         <h2>Welcome</h2>

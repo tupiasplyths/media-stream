@@ -51,10 +51,12 @@ Edit `.env` if needed (defaults work for local development).
 
 ```bash
 # Start infrastructure services (postgres, redis, minio, mediamtx)
-docker-compose -f infrastructure/docker-compose.yml up -d
+cd infrastructure
+docker-compose up -d
 
 # Wait for services to be healthy (10-20 seconds)
-docker-compose -f infrastructure/docker-compose.yml ps
+docker-compose ps
+cd ..
 ```
 
 ### 4. Run Database Migrations
@@ -65,14 +67,22 @@ npx prisma migrate dev --name init
 cd ../..
 ```
 
-### 5. Build and Start Applications (Docker)
+### 5. Start Applications (Docker or Local)
 
+**Option A: Run apps in Docker (full containerized deployment)**
 ```bash
-# Build all services
-docker-compose -f infrastructure/docker-compose.yml build
+cd infrastructure
+docker-compose -f docker-compose.yml -f docker-compose.app.yml up -d --build
+cd ..
+```
 
-# All services should now be running
-docker-compose -f infrastructure/docker-compose.yml ps
+**Option B: Run apps locally (recommended for development)**
+```bash
+# Install dependencies
+npm install
+
+# Run all apps with hot reload
+npm run dev
 ```
 
 ### 6. Access Services
@@ -87,13 +97,16 @@ docker-compose -f infrastructure/docker-compose.yml ps
 
 ## Development Mode (Local)
 
-For development, run services in Docker and applications locally.
+For development with hot reload, run services in Docker and applications locally.
 
 ### 1. Start Infrastructure
 
 ```bash
-docker-compose -f infrastructure/docker-compose.yml up -d postgres redis minio mediamtx
+cd infrastructure
+docker-compose up -d
 ```
+
+This starts: postgres, redis, minio, mediamtx
 
 ### 2. Install Dependencies
 
@@ -119,8 +132,12 @@ cd ../..
 
 ### 5. Start Development Servers
 
-Open 3 separate terminals:
+**Option A: Run all apps at once (Turbo monorepo)**
+```bash
+npm run dev
+```
 
+**Option B: Run apps individually (3 separate terminals)**
 ```bash
 # Terminal 1: API Server
 cd apps/api
@@ -135,12 +152,6 @@ cd apps/web
 npm run dev
 ```
 
-Or use the Makefile:
-
-```bash
-make dev
-```
-
 ### 6. Development URLs
 
 - **Web**: http://localhost:3000
@@ -151,7 +162,8 @@ make dev
 ### Build Docker Images
 
 ```bash
-docker-compose -f infrastructure/docker-compose.yml build
+cd infrastructure
+docker-compose -f docker-compose.app.yml build
 ```
 
 ### Build Without Docker
@@ -167,12 +179,13 @@ go build -o transcoder ./cmd/main.go
 
 ### Run Production Services
 
+**Start all services (infrastructure + apps)**
 ```bash
-# Start all services
-docker-compose -f infrastructure/docker-compose.yml up -d
+cd infrastructure
+docker-compose -f docker-compose.yml -f docker-compose.app.yml up -d
 
 # View logs
-docker-compose -f infrastructure/docker-compose.yml logs -f
+docker-compose -f docker-compose.yml -f docker-compose.app.yml logs -f
 ```
 
 ## Usage
@@ -284,7 +297,8 @@ media_streaming/
 │   └── queue/                  # Job definitions
 │
 └── infrastructure/
-    ├── docker-compose.yml      # All services
+    ├── docker-compose.yml      # Infrastructure services only
+    ├── docker-compose.app.yml  # Application services
     └── mediamtx.yml            # Live streaming config
 ```
 
@@ -319,18 +333,17 @@ API_PORT=3001
 ### Database Connection Issues
 
 ```bash
-# Check if PostgreSQL is running
-docker-compose -f infrastructure/docker-compose.yml ps postgres
-
-# View logs
-docker-compose -f infrastructure/docker-compose.yml logs postgres
+cd infrastructure
+docker-compose ps postgres
+docker-compose logs postgres
 ```
 
 ### Transcoder Not Processing Jobs
 
 ```bash
 # Check Redis connection
-docker-compose -f infrastructure/docker-compose.yml logs redis
+cd infrastructure
+docker-compose logs redis
 
 # Verify transcoder is running
 ps aux | grep transcoder
@@ -343,7 +356,8 @@ cd apps/transcoder && go run cmd/main.go
 
 ```bash
 # Check MinIO status
-docker-compose -f infrastructure/docker-compose.yml logs minio
+cd infrastructure
+docker-compose logs minio
 
 # Access MinIO console to verify bucket
 # http://localhost:9001
@@ -353,7 +367,8 @@ docker-compose -f infrastructure/docker-compose.yml logs minio
 
 ```bash
 # Check MediaMTX logs
-docker-compose -f infrastructure/docker-compose.yml logs mediamtx
+cd infrastructure
+docker-compose logs mediamtx
 
 # Verify RTMP connection is receiving stream
 # Look for "connection started" in MediaMTX logs
@@ -364,28 +379,39 @@ docker-compose -f infrastructure/docker-compose.yml logs mediamtx
 Remove all containers and volumes:
 
 ```bash
-# Stop and remove containers
-docker-compose -f infrastructure/docker-compose.yml down -v
+cd infrastructure
+
+# Stop and remove infrastructure containers
+docker-compose down -v
+
+# Stop and remove all services (including apps)
+docker-compose -f docker-compose.yml -f docker-compose.app.yml down -v
 
 # Clean node modules and builds
+cd ..
 make clean
 ```
 
 Or manually:
 
 ```bash
-docker-compose -f infrastructure/docker-compose.yml down -v
+cd infrastructure
+docker-compose down -v
+docker-compose -f docker-compose.yml -f docker-compose.app.yml down -v
+cd ..
 rm -rf node_modules apps/*/node_modules packages/*/node_modules
 ```
 
 ## Makefile Commands
 
 ```bash
-make dev      # Start dev mode (Docker + local apps)
-make build    # Build Docker images
-make migrate  # Run database migrations
-make clean    # Remove containers, volumes, node_modules
-make logs     # View all service logs
+make dev         # Start dev mode (infrastructure in Docker + local apps with hot reload)
+make build       # Build Docker images for apps
+make migrate     # Run database migrations
+make clean       # Remove all containers, volumes, node_modules
+make logs        # View all service logs
+make docker-up   # Start everything in Docker (infrastructure + apps)
+make docker-down # Stop all Docker services
 ```
 
 ## Development
