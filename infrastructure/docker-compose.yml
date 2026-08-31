@@ -63,11 +63,8 @@ services:
       - ./mediamtx.yml:/mediamtx.yml:ro
     networks:
       - media_network
-    healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:9997/v3/paths/list || wget -qO- http://localhost:9997/v3/paths/list || exit 1"]
-      interval: 15s
-      timeout: 5s
-      retries: 3
+    # NOTE: mediamtx image is scratch-based (no shell/curl/wget) — a container-level
+    # healthcheck is not possible; rely on the API health endpoint instead.
 
 volumes:
   postgres_data:
