@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
 	"log"
+	"os/signal"
+	"syscall"
 
 	"github.com/media/transcoder/internal/config"
 	"github.com/media/transcoder/internal/processor"
@@ -10,12 +13,18 @@ import (
 func main() {
 	cfg := config.Load()
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
 	p, err := processor.New(cfg)
 	if err != nil {
 		log.Fatalf("Failed to create processor: %v", err)
 	}
 	defer p.Close()
 
+	p.SetContext(ctx)
+
 	log.Println("Transcoder started")
 	p.Start()
+	log.Println("Transcoder shutdown complete")
 }

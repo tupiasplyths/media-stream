@@ -12,7 +12,7 @@ FROM alpine:latest
 
 WORKDIR /app
 
-RUN apk --no-cache add ffmpeg
+RUN apk --no-cache add ffmpeg ca-certificates
 
 COPY --from=builder /app/transcoder .
 

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 )
 
 type FFmpeg struct {
@@ -16,6 +18,7 @@ func New(binPath string) *FFmpeg {
 
 func (f *FFmpeg) Transcode(input, output string, quality string, bitrate int, resolution string) error {
 	args := []string{
+		"-y",
 		"-i", input,
 		"-c:v", "libx264",
 		"-b:v", fmt.Sprintf("%dk", bitrate),
@@ -38,8 +41,9 @@ func (f *FFmpeg) Transcode(input, output string, quality string, bitrate int, re
 
 func (f *FFmpeg) GenerateThumbnail(input, output string, timestamp float64) error {
 	args := []string{
-		"-i", input,
+		"-y",
 		"-ss", fmt.Sprintf("%.2f", timestamp),
+		"-i", input,
 		"-vframes", "1",
 		"-q:v", "2",
 		output,
@@ -55,21 +59,22 @@ func (f *FFmpeg) GenerateThumbnail(input, output string, timestamp float64) erro
 
 func (f *FFmpeg) GetDuration(input string) (float64, error) {
 	args := []string{
-		"-i", input,
-		"-f", "null",
-		"-",
+		"-v", "error",
+		"-show_entries", "format=duration",
+		"-of", "default=noprint_wrappers=1:nokey=1",
+		input,
 	}
 
-	cmd := exec.Command(f.binPath, args...)
+	cmd := exec.Command("ffprobe", args...)
 	outputBytes, err := cmd.CombinedOutput()
 	if err != nil {
-		return 0, fmt.Errorf("ffprobe error: %w", err)
+		return 0, fmt.Errorf("ffprobe error: %w, output: %s", err, string(outputBytes))
 	}
 
-	var duration float64
-	_, err = fmt.Sscanf(string(outputBytes), "Duration: %f", &duration)
+	trimmed := strings.TrimSpace(string(outputBytes))
+	duration, err := strconv.ParseFloat(trimmed, 64)
 	if err != nil {
-		return 0, fmt.Errorf("failed to parse duration: %w", err)
+		return 0, fmt.Errorf("failed to parse duration %q: %w", trimmed, err)
 	}
 
 	return duration, nil
