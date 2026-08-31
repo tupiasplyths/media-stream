@@ -1,15 +1,19 @@
-FROM node:20-alpine
+FROM node:20-slim
 
 WORKDIR /app
 
-COPY package*.json ./
-RUN npm ci --only=production
+RUN apt-get update -y && apt-get install -y openssl && rm -rf /var/lib/apt/lists/*
 
-COPY tsconfig.json ./
-COPY src ./src
+COPY package.json ./
+COPY apps ./apps
+COPY packages ./packages
 
+RUN npm install --workspaces --production=false
+
+RUN cd /app/packages/database && npx -y prisma generate
+
+WORKDIR /app/apps/api
 RUN npm run build
 
 EXPOSE 3001
-
 CMD ["npm", "start"]

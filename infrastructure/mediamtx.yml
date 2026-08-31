@@ -6,17 +6,8 @@ paths:
 hlsAddress: :8888
 rtmpAddress: :1935
 
-readBufferCount: 2048
-writeBufferCount: 2048
-
-hls:
-  alwaysRemux: true
-
-rtmp:
-  readBufferCount: 2048
-  writeBufferCount: 2048
-
-record: yes
-recordPath: /data/streams/%Y-%m-%d/%H-%M-%S
-recordFormat: fmp4
-recordSegmentDuration: 10
+pathDefaults:
+  record: yes
+  recordPath: /data/streams/%Y-%m-%d/%path/%H-%M-%S
+  recordFormat: fmp4
+  recordSegmentDuration: 10s

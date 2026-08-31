@@ -1,7 +1,7 @@
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import { z } from 'zod'
 import prisma from '../db'
-import storage from '../services/storage'
+import { deletePrefix } from '../services/storage'
 import { addTranscodeJob } from '../services/queue'
 
 const createVideoSchema = z.object({
@@ -31,7 +31,7 @@ export async function videoRoutes(fastify: FastifyInstance) {
 
   fastify.get<{ Params: { id: string } }>(
     '/videos/:id',
-    async (request: FastifyRequest<{ Params: { id: string } }>) => {
+    async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
       const video = await prisma.video.findUnique({
         where: { id: request.params.id },
         include: { renditions: true },
@@ -45,7 +45,7 @@ export async function videoRoutes(fastify: FastifyInstance) {
 
   fastify.delete<{ Params: { id: string } }>(
     '/videos/:id',
-    async (request: FastifyRequest<{ Params: { id: string } }>) => {
+    async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
       const video = await prisma.video.findUnique({
         where: { id: request.params.id },
       })
@@ -55,7 +55,7 @@ export async function videoRoutes(fastify: FastifyInstance) {
 
       try {
         if (video.sourcePath) {
-          await storage.deletePrefix(`videos/${request.params.id}`)
+          await deletePrefix(`videos/${request.params.id}`)
         }
 
         await prisma.rendition.deleteMany({ where: { videoId: request.params.id } })
@@ -70,7 +70,7 @@ export async function videoRoutes(fastify: FastifyInstance) {
 
   fastify.get<{ Params: { id: string } }>(
     '/videos/:id/status',
-    async (request: FastifyRequest<{ Params: { id: string } }>) => {
+    async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
       const video = await prisma.video.findUnique({
         where: { id: request.params.id },
         select: { id: true, title: true, status: true, manifestUrl: true },

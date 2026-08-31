@@ -1,7 +1,7 @@
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import { z } from 'zod'
 import prisma from '../db'
-import storage from '../services/storage'
+import { uploadFile, downloadFile, deletePrefix } from '../services/storage'
 import { addTranscodeJob } from '../services/queue'
 import { v4 as uuidv4 } from 'uuid'
 
@@ -60,7 +60,7 @@ export async function uploadRoutes(fastify: FastifyInstance) {
       }
 
       const buffer = await chunk.toBuffer()
-      await storage.uploadFile(
+      await uploadFile(
         `temp/${request.params.id}/chunk_${chunkIndex}`,
         buffer,
         'application/octet-stream'
@@ -92,13 +92,13 @@ export async function uploadRoutes(fastify: FastifyInstance) {
 
       const chunks: Buffer[] = []
       for (let i = 0; i < session.totalChunks; i++) {
-        const buffer = await storage.downloadFile(`temp/${request.params.id}/chunk_${i}`)
+        const buffer = await downloadFile(`temp/${request.params.id}/chunk_${i}`)
         chunks.push(buffer)
       }
 
       const combinedBuffer = Buffer.concat(chunks)
       const sourcePath = `videos/${session.videoId}/source/original.mp4`
-      await storage.uploadFile(sourcePath, combinedBuffer, 'video/mp4')
+      await uploadFile(sourcePath, combinedBuffer, 'video/mp4')
 
       await prisma.video.update({
         where: { id: session.videoId },
@@ -111,7 +111,7 @@ export async function uploadRoutes(fastify: FastifyInstance) {
         qualities: ['480p', '720p', '1080p'],
       })
 
-      await storage.deletePrefix(`temp/${request.params.id}`)
+      await deletePrefix(`temp/${request.params.id}`)
       await prisma.uploadSession.update({
         where: { id: request.params.id },
         data: { status: 'complete' },

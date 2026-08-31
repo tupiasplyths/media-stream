@@ -4,7 +4,7 @@ import multipart from '@fastify/multipart'
 import { videoRoutes } from './routes/videos'
 import { uploadRoutes } from './routes/uploads'
 import { streamRoutes } from './routes/streams'
-import storage from './services/storage'
+import { ensureBucket } from './services/storage'
 
 const fastify = Fastify({
   logger: true,
@@ -16,7 +16,7 @@ async function start() {
   await fastify.register(cors, { origin: true })
   await fastify.register(multipart)
 
-  await storage.ensureBucket()
+  await ensureBucket()
 
   await fastify.register(videoRoutes, { prefix: '/api' })
   await fastify.register(uploadRoutes, { prefix: '/api' })

@@ -1,8 +1,8 @@
 {
   "name": "@media/queue",
   "version": "1.0.0",
-  "main": "src/jobs.js",
-  "types": "src/jobs.ts",
+  "main": "dist/jobs.js",
+  "types": "dist/jobs.d.ts",
   "scripts": {
     "build": "tsc"
   },

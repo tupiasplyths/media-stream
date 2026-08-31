@@ -41,12 +41,16 @@ export async function deleteFile(path: string) {
 }
 
 export async function deletePrefix(prefix: string) {
-  const objects = await minioClient.listObjects(BUCKET, prefix, true)
-  for (const obj of objects) {
-    if (obj.name) {
-      await minioClient.removeObject(BUCKET, obj.name)
-    }
-  }
+  return new Promise((resolve, reject) => {
+    const objects = minioClient.listObjects(BUCKET, prefix, true)
+    const objectsStream = objects.on('data', (obj) => {
+      if (obj.name) {
+        minioClient.removeObject(BUCKET, obj.name).catch(reject)
+      }
+    })
+    objectsStream.on('error', reject)
+    objectsStream.on('end', resolve)
+  })
 }
 
 export function getFileUrl(path: string): string {

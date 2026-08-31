@@ -2,10 +2,10 @@ FROM golang:1.21-alpine AS builder
 
 WORKDIR /app
 
-COPY go.mod go.sum ./
+COPY apps/transcoder/go.mod apps/transcoder/go.sum ./
 RUN go mod download
 
-COPY . .
+COPY apps/transcoder .
 RUN go build -o transcoder ./cmd/main.go
 
 FROM alpine:latest
