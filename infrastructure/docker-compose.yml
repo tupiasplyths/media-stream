@@ -53,6 +53,7 @@ services:
     ports:
       - "1935:1935"
       - "8888:8888"
+      - "9997:9997"
     environment:
       MTX_API: "yes"
       MTX_APIADDRESS: "0.0.0.0:9997"

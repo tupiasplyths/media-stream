@@ -50,7 +50,8 @@ async function fetchLiveStatus(): Promise<Set<string>> {
 
 function enrichStreams(streams: any[], liveKeys: Set<string>) {
   return streams.map((s) => {
-    const live = liveKeys.has(s.streamKey)
+    // MediaMTX path names mirror the RTMP publish path, e.g. "live/<streamKey>"
+    const live = liveKeys.has(s.streamKey) || liveKeys.has(`live/${s.streamKey}`)
     return {
       ...s,
       live,
@@ -72,7 +73,7 @@ export async function streamRoutes(fastify: FastifyInstance) {
         streamKey,
         status: 'offline',
         ingestUrl: `rtmp://${rtmpHost}/live/${streamKey}`,
-        playbackUrl: `http://${hlsHost}/stream/${streamKey}/index.m3u8`,
+        playbackUrl: `http://${hlsHost}/live/${streamKey}/index.m3u8`,
       },
     })
 
@@ -102,7 +103,7 @@ export async function streamRoutes(fastify: FastifyInstance) {
       }
       try {
         const liveKeys = await fetchLiveStatus()
-        const live = liveKeys.has(stream.streamKey)
+        const live = liveKeys.has(stream.streamKey) || liveKeys.has(`live/${stream.streamKey}`)
         return {
           ...stream,
           live,

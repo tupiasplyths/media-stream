@@ -213,7 +213,7 @@ docker-compose -f docker-compose.yml -f docker-compose.app.yml logs -f
 
 3. Start streaming in OBS
 
-4. Watch at: `http://localhost:8888/stream/{streamKey}/index.m3u8`
+4. Watch at: `http://localhost:8888/live/{streamKey}/index.m3u8` (also listed as `playbackUrl` by the API; live/offline status is exposed on `GET /api/streams`)
 
 ### Embed Video
 
@@ -254,9 +254,18 @@ GET    /api/uploads/:id/status  # Get upload progress
 
 ```
 POST   /api/streams             # Create stream + generate key
-GET    /api/streams             # List streams
+GET    /api/streams             # List streams (includes live status via MediaMTX)
 GET    /api/streams/:id         # Get stream details
 DELETE /api/streams/:id         # End stream
+```
+
+### Media (HLS proxy)
+
+```
+GET    /api/videos/:id/manifest             # HLS master playlist (URLs rewritten)
+GET    /api/videos/:id/hls/:q/playlist.m3u8 # Variant playlist
+GET    /api/videos/:id/hls/:q/:file         # HLS segment
+GET    /api/videos/:id/thumbnails/:name     # Thumbnail image
 ```
 
 ### Embed
@@ -326,6 +335,15 @@ HLS_HOST=localhost:8888
 
 # API
 API_PORT=3001
+
+# Public URL of the API (used to build absolute media URLs returned to browsers)
+API_PUBLIC_URL=http://localhost:3001
+
+# Allowed browser origins for CORS (comma-separated; empty = allow all)
+WEB_ORIGIN=http://localhost:3000
+
+# MediaMTX control API (for live/offline status)
+MTX_API_ADDRESS=localhost:9997
 ```
 
 ## Troubleshooting

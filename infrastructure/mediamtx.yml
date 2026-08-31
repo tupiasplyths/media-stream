@@ -8,6 +8,15 @@ rtmpAddress: :1935
 api: yes
 apiAddress: :9997
 
+authInternalUsers:
+  - user: any
+    pass: ""
+    ips: ["0.0.0.0/0", "::/0"]
+    permissions:
+      - action: api
+      - action: publish
+      - action: read
+
 pathDefaults:
   record: yes
   recordPath: /data/streams/%Y-%m-%d/%path/%H-%M-%S
