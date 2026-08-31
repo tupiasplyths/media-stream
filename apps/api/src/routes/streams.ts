@@ -16,6 +16,49 @@ const generateStreamKey = () => {
   return key
 }
 
+async function fetchLiveStatus(): Promise<Set<string>> {
+  const address = process.env.MTX_API_ADDRESS || 'localhost:9997'
+  const url = `http://${address}/v3/paths/list`
+  const headers: Record<string, string> = {}
+  if (process.env.MTX_API_USER && process.env.MTX_API_PASS) {
+    const creds = Buffer.from(`${process.env.MTX_API_USER}:${process.env.MTX_API_PASS}`).toString('base64')
+    headers['Authorization'] = `Basic ${creds}`
+  }
+  try {
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 2000)
+    const res = await fetch(url, { headers, signal: controller.signal })
+    clearTimeout(timeout)
+    if (!res.ok) {
+      throw new Error(`MTX API status ${res.status}`)
+    }
+    const data: any = await res.json()
+    const items: any[] = data.items || data.paths || []
+    // items[].name equals streamKey
+    const liveKeys = new Set<string>()
+    for (const item of items) {
+      if (item.name) liveKeys.add(item.name)
+      else if (item.id) liveKeys.add(item.id)
+    }
+    return liveKeys
+  } catch (err) {
+    // log warn — never fail the request
+    console.warn('MediaMTX unreachable', err)
+    return new Set()
+  }
+}
+
+function enrichStreams(streams: any[], liveKeys: Set<string>) {
+  return streams.map((s) => {
+    const live = liveKeys.has(s.streamKey)
+    return {
+      ...s,
+      live,
+      status: live ? 'live' : 'offline',
+    }
+  })
+}
+
 export async function streamRoutes(fastify: FastifyInstance) {
   fastify.post('/streams', async (request: FastifyRequest, reply: FastifyReply) => {
     const data = createStreamSchema.parse(request.body)
@@ -37,9 +80,15 @@ export async function streamRoutes(fastify: FastifyInstance) {
   })
 
   fastify.get('/streams', async () => {
-    return prisma.stream.findMany({
+    const streams = await prisma.stream.findMany({
       orderBy: { createdAt: 'desc' },
     })
+    try {
+      const liveKeys = await fetchLiveStatus()
+      return enrichStreams(streams, liveKeys)
+    } catch {
+      return enrichStreams(streams, new Set())
+    }
   })
 
   fastify.get<{ Params: { id: string } }>(
@@ -51,7 +100,17 @@ export async function streamRoutes(fastify: FastifyInstance) {
       if (!stream) {
         return reply.status(404).send({ error: 'Stream not found' })
       }
-      return stream
+      try {
+        const liveKeys = await fetchLiveStatus()
+        const live = liveKeys.has(stream.streamKey)
+        return {
+          ...stream,
+          live,
+          status: live ? 'live' : 'offline',
+        }
+      } catch {
+        return { ...stream, live: false, status: 'offline' }
+      }
     }
   )
 

@@ -5,6 +5,8 @@ paths:
 
 hlsAddress: :8888
 rtmpAddress: :1935
+api: yes
+apiAddress: :9997
 
 pathDefaults:
   record: yes

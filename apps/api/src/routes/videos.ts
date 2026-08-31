@@ -2,12 +2,40 @@ import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import { z } from 'zod'
 import prisma from '../db'
 import { deletePrefix } from '../services/storage'
-import { addTranscodeJob } from '../services/queue'
 
 const createVideoSchema = z.object({
   title: z.string(),
   description: z.string().optional(),
 })
+
+function getBaseUrl(): string {
+  return process.env.API_PUBLIC_URL || 'http://localhost:3001'
+}
+
+function toPublicVideo(video: any, _baseUrl?: string) {
+  const base = _baseUrl || getBaseUrl()
+  const id = video.id
+  let manifestUrl: string | null = null
+  if (video.manifestUrl) {
+    manifestUrl = `${base}/api/videos/${id}/manifest`
+  }
+  let thumbnails: Record<string, string> | null = null
+  if (video.thumbnails && typeof video.thumbnails === 'object' && !Array.isArray(video.thumbnails)) {
+    thumbnails = {}
+    for (const [key, val] of Object.entries(video.thumbnails as Record<string, string>)) {
+      const basename = (val as string).split('/').pop() || val
+      thumbnails[key] = `${base}/api/videos/${id}/thumbnails/${basename}`
+    }
+  } else if (video.thumbnails) {
+    // if null or other, keep as is? But convert to empty map if null -> keep null?
+    thumbnails = video.thumbnails
+  }
+  return {
+    ...video,
+    manifestUrl,
+    thumbnails: thumbnails ?? video.thumbnails,
+  }
+}
 
 export async function videoRoutes(fastify: FastifyInstance) {
   fastify.post('/videos', async (request: FastifyRequest, reply: FastifyReply) => {
@@ -23,10 +51,12 @@ export async function videoRoutes(fastify: FastifyInstance) {
   })
 
   fastify.get('/videos', async () => {
-    return prisma.video.findMany({
+    const videos = await prisma.video.findMany({
       orderBy: { createdAt: 'desc' },
       include: { renditions: true },
     })
+    const base = getBaseUrl()
+    return videos.map((v) => toPublicVideo(v, base))
   })
 
   fastify.get<{ Params: { id: string } }>(
@@ -39,7 +69,7 @@ export async function videoRoutes(fastify: FastifyInstance) {
       if (!video) {
         return reply.status(404).send({ error: 'Video not found' })
       }
-      return video
+      return toPublicVideo(video)
     }
   )
 
@@ -54,12 +84,12 @@ export async function videoRoutes(fastify: FastifyInstance) {
       }
 
       try {
-        if (video.sourcePath) {
-          await deletePrefix(`videos/${request.params.id}`)
-        }
+        await deletePrefix(`videos/${request.params.id}`)
 
-        await prisma.rendition.deleteMany({ where: { videoId: request.params.id } })
-        await prisma.video.delete({ where: { id: request.params.id } })
+        await prisma.$transaction([
+          prisma.rendition.deleteMany({ where: { videoId: request.params.id } }),
+          prisma.video.delete({ where: { id: request.params.id } }),
+        ])
 
         return { success: true }
       } catch (e) {
@@ -78,7 +108,14 @@ export async function videoRoutes(fastify: FastifyInstance) {
       if (!video) {
         return reply.status(404).send({ error: 'Video not found' })
       }
-      return video
+      const base = getBaseUrl()
+      let manifestUrl: string | null = null
+      if (video.manifestUrl) {
+        manifestUrl = `${base}/api/videos/${video.id}/manifest`
+      }
+      return { ...video, manifestUrl }
     }
   )
 }
+
+export { toPublicVideo }

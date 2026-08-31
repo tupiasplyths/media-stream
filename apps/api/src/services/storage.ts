@@ -1,4 +1,5 @@
 import * as Minio from 'minio'
+import { Readable } from 'stream'
 
 const minioClient = new Minio.Client({
   endPoint: process.env.MINIO_ENDPOINT!.split(':')[0],
@@ -36,21 +37,45 @@ export async function downloadFile(path: string): Promise<Buffer> {
   })
 }
 
+export async function getObjectStream(path: string): Promise<Readable> {
+  const stream = await minioClient.getObject(BUCKET, path)
+  return stream as unknown as Readable
+}
+
+export async function statObject(path: string) {
+  return minioClient.statObject(BUCKET, path)
+}
+
+export async function composeObjects(destPath: string, partPaths: string[]) {
+  const destOpts = new Minio.CopyDestinationOptions({
+    Bucket: BUCKET,
+    Object: destPath,
+  })
+  const sourceList = partPaths.map((p) => new Minio.CopySourceOptions({
+    Bucket: BUCKET,
+    Object: p,
+  }))
+  return minioClient.composeObject(destOpts, sourceList)
+}
+
 export async function deleteFile(path: string) {
   await minioClient.removeObject(BUCKET, path)
 }
 
 export async function deletePrefix(prefix: string) {
-  return new Promise((resolve, reject) => {
-    const objects = minioClient.listObjects(BUCKET, prefix, true)
-    const objectsStream = objects.on('data', (obj) => {
-      if (obj.name) {
-        minioClient.removeObject(BUCKET, obj.name).catch(reject)
-      }
+  const objects: string[] = await new Promise((resolve, reject) => {
+    const names: string[] = []
+    const stream = minioClient.listObjects(BUCKET, prefix, true)
+    stream.on('data', (obj) => {
+      if (obj.name) names.push(obj.name)
     })
-    objectsStream.on('error', reject)
-    objectsStream.on('end', resolve)
+    stream.on('error', reject)
+    stream.on('end', () => resolve(names))
   })
+
+  if (objects.length === 0) return
+
+  await minioClient.removeObjects(BUCKET, objects)
 }
 
 export function getFileUrl(path: string): string {

@@ -1,14 +1,30 @@
-import { Queue, Worker, Job } from 'bullmq'
-import { JOB_TRANSCODE, JOB_THUMBNAIL, TranscodeJob, ThumbnailJob } from '@media/types'
+import Redis from 'ioredis'
+import type { TranscodeJob, ThumbnailJob } from '@media/types'
+import { JOB_TRANSCODE, JOB_THUMBNAIL } from '@media/types'
 
-export { Queue, Worker, Job }
-export { JOB_TRANSCODE, JOB_THUMBNAIL }
 export type { TranscodeJob, ThumbnailJob }
+export { JOB_TRANSCODE, JOB_THUMBNAIL }
 
-export function createTranscodeQueue(redisUrl: string) {
-  return new Queue(JOB_TRANSCODE, { connection: { url: redisUrl } })
+let redisSingleton: Redis | null = null
+
+export function createRedisConnection(url?: string): Redis {
+  if (redisSingleton) return redisSingleton
+  const redisUrl = url || process.env.REDIS_URL || 'redis://localhost:6379'
+  redisSingleton = new Redis(redisUrl, {
+    maxRetriesPerRequest: null,
+    lazyConnect: false,
+  })
+  return redisSingleton
 }
 
-export function createThumbnailQueue(redisUrl: string) {
-  return new Queue(JOB_THUMBNAIL, { connection: { url: redisUrl } })
+// For testing / graceful shutdown, allow resetting singleton
+export function _resetRedisConnection() {
+  redisSingleton = null
+}
+
+export async function addTranscodeJob(data: TranscodeJob & { attempts?: number }): Promise<number> {
+  const redis = createRedisConnection()
+  const payload = JSON.stringify({ ...data, attempts: data.attempts ?? 0 })
+  const result = await redis.lpush('transcode', payload)
+  return result
 }

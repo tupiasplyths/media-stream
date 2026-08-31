@@ -1,14 +1,26 @@
-import { createTranscodeQueue, createThumbnailQueue } from '@media/queue'
+import { createRedisConnection, addTranscodeJob as queueAddTranscodeJob } from '@media/queue'
+import type { TranscodeJob } from '@media/types'
 
 const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379'
 
-export const transcodeQueue = createTranscodeQueue(redisUrl)
-export const thumbnailQueue = createThumbnailQueue(redisUrl)
-
-export async function addTranscodeJob(data: any) {
-  return transcodeQueue.add('transcode', data)
+function getRedis() {
+  return createRedisConnection(redisUrl)
 }
 
-export async function addThumbnailJob(data: any) {
-  return thumbnailQueue.add('thumbnail', data)
+export async function addTranscodeJob(data: TranscodeJob & { attempts?: number }): Promise<number> {
+  return queueAddTranscodeJob(data)
+}
+
+export async function closeQueue(): Promise<void> {
+  const redis = getRedis()
+  try {
+    await redis.quit()
+  } catch {
+    // ignore if already closed
+  }
+}
+
+// Re-export for health check usage
+export function getQueueRedis(): any {
+  return getRedis()
 }

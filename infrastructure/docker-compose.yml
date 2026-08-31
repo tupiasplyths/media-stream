@@ -11,6 +11,11 @@ services:
       - postgres_data:/var/lib/postgresql/data
     networks:
       - media_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   redis:
     image: redis:7-alpine
@@ -18,6 +23,11 @@ services:
       - "6379:6379"
     networks:
       - media_network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
 
   minio:
     image: minio/minio:latest
@@ -32,17 +42,31 @@ services:
       - minio_data:/data
     networks:
       - media_network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9000/minio/health/live || mc ready local 2>/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
   mediamtx:
     image: bluenviron/mediamtx:latest
     ports:
       - "1935:1935"
       - "8888:8888"
+    environment:
+      MTX_API: "yes"
+      MTX_APIADDRESS: "0.0.0.0:9997"
+      MTX_API_ADDRESS: "0.0.0.0:9997"
     volumes:
       - mediamtx_data:/data
       - ./mediamtx.yml:/mediamtx.yml:ro
     networks:
       - media_network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9997/v3/paths/list || wget -qO- http://localhost:9997/v3/paths/list || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
 
 volumes:
   postgres_data:
@@ -51,4 +75,5 @@ volumes:
 
 networks:
   media_network:
+    name: media_network
     driver: bridge
