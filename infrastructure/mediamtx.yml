@@ -6,6 +6,9 @@ paths:
 hlsAddress: :8888
 rtmpAddress: :1935
 api: yes
+# Control API is bound inside the docker network only (port 9997 is NOT
+# published to the host — see docker-compose.yml). The `any`/`api` permission
+# below is therefore only reachable from containers on media_network.
 apiAddress: :9997
 
 authInternalUsers:

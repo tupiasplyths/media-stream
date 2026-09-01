@@ -53,11 +53,10 @@ services:
     ports:
       - "1935:1935"
       - "8888:8888"
-      - "9997:9997"
-    environment:
-      MTX_API: "yes"
-      MTX_APIADDRESS: "0.0.0.0:9997"
-      MTX_API_ADDRESS: "0.0.0.0:9997"
+    # NOTE: port 9997 (control API) is intentionally NOT published to the host.
+    # The shipped mediamtx.yml grants full API access to the `any` user, so
+    # exposing it would let anyone on the network list/kill streams or publish
+    # paths. The API service reaches it over media_network via MTX_API_ADDRESS.
     volumes:
       - mediamtx_data:/data
       - ./mediamtx.yml:/mediamtx.yml:ro

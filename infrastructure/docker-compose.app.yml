@@ -11,15 +11,17 @@ services:
       MINIO_SECRET_KEY: minioadmin
       MINIO_BUCKET: media-bucket
       MINIO_USE_SSL: "false"
-      RTMP_HOST: mediamtx:1935
-      HLS_HOST: mediamtx:8888
+      # RTMP/HLS hosts go into URLs handed to browsers and OBS on the host
+      # machine, so they must use the published ports — not container names.
+      # Only the control API address is container-internal.
+      RTMP_HOST: localhost:1935
+      HLS_HOST: localhost:8888
+      MTX_API_ADDRESS: mediamtx:9997
+      API_PUBLIC_URL: http://localhost:3001
+      WEB_ORIGIN: http://localhost:3000
       API_PORT: 3001
     ports:
       - "3001:3001"
-    depends_on:
-      - postgres
-      - redis
-      - minio
     networks:
       - media_network
 
@@ -35,10 +37,6 @@ services:
       MINIO_SECRET_KEY: minioadmin
       MINIO_BUCKET: media-bucket
       MINIO_USE_SSL: "false"
-    depends_on:
-      - postgres
-      - redis
-      - minio
     networks:
       - media_network
 
@@ -50,8 +48,6 @@ services:
       NEXT_PUBLIC_API_URL: http://localhost:3001
     ports:
       - "3000:3000"
-    depends_on:
-      - api
     networks:
       - media_network
 
