@@ -22,9 +22,8 @@ func main() {
 	}
 	defer p.Close()
 
-	p.SetContext(ctx)
-
+	// Start consumes jobs until ctx is cancelled (SIGINT/SIGTERM)
 	log.Println("Transcoder started")
-	p.Start()
+	p.Start(ctx)
 	log.Println("Transcoder shutdown complete")
 }

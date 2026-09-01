@@ -27,20 +27,23 @@ async function fetchLiveStatus(): Promise<Set<string>> {
   try {
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 2000)
-    const res = await fetch(url, { headers, signal: controller.signal })
-    clearTimeout(timeout)
-    if (!res.ok) {
-      throw new Error(`MTX API status ${res.status}`)
+    try {
+      const res = await fetch(url, { headers, signal: controller.signal })
+      if (!res.ok) {
+        throw new Error(`MTX API status ${res.status}`)
+      }
+      const data: any = await res.json()
+      const items: any[] = data.items || data.paths || []
+      // items[].name equals streamKey
+      const liveKeys = new Set<string>()
+      for (const item of items) {
+        if (item.name) liveKeys.add(item.name)
+        else if (item.id) liveKeys.add(item.id)
+      }
+      return liveKeys
+    } finally {
+      clearTimeout(timeout)
     }
-    const data: any = await res.json()
-    const items: any[] = data.items || data.paths || []
-    // items[].name equals streamKey
-    const liveKeys = new Set<string>()
-    for (const item of items) {
-      if (item.name) liveKeys.add(item.name)
-      else if (item.id) liveKeys.add(item.id)
-    }
-    return liveKeys
   } catch (err) {
     // log warn — never fail the request
     console.warn('MediaMTX unreachable', err)

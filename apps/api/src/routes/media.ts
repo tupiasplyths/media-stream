@@ -10,6 +10,33 @@ function getBaseUrl(): string {
   return process.env.API_PUBLIC_URL || 'http://localhost:3001'
 }
 
+// Rewrites every segment reference in a variant playlist to an absolute URL
+// served by the API.
+function rewriteVariantPlaylist(content: string, id: string, quality: string): string {
+  const base = getBaseUrl()
+  const lines = content.split('\n')
+  return lines
+    .map((line) => {
+      const trimmed = line.trim()
+      if (!trimmed || trimmed.startsWith('#')) return line
+      if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) return line
+      return `${base}/api/videos/${id}/hls/${quality}/${trimmed}`
+    })
+    .join('\n')
+}
+
+async function sendRewrittenVariantPlaylist(reply: FastifyReply, id: string, quality: string) {
+  const objectPath = `videos/${id}/hls/${quality}/playlist.m3u8`
+  try {
+    const buffer = await downloadFile(objectPath)
+    reply.header('Content-Type', 'application/vnd.apple.mpegurl')
+    reply.header('Cache-Control', 'no-cache')
+    return reply.send(rewriteVariantPlaylist(buffer.toString('utf-8'), id, quality))
+  } catch {
+    return reply.status(404).send({ error: 'Not found' })
+  }
+}
+
 export async function mediaRoutes(fastify: FastifyInstance) {
   // GET /videos/:id/manifest
   fastify.get<{ Params: { id: string } }>(
@@ -25,21 +52,14 @@ export async function mediaRoutes(fastify: FastifyInstance) {
       }
       const objectPath = `videos/${id}/hls/master.m3u8`
       try {
-        await statObject(objectPath)
-      } catch {
-        return reply.status(404).send({ error: 'Manifest not found' })
-      }
-      try {
         const buffer = await downloadFile(objectPath)
-        let content = buffer.toString('utf-8')
         const base = getBaseUrl()
         // rewrite every variant reference <q>/playlist.m3u8 -> absolute URL
-        // match lines like "720p/playlist.m3u8" or with prefix
-        content = content.replace(/(\d+p\/playlist\.m3u8)/g, `${base}/api/videos/${id}/hls/$1`)
-        // Alternative more strict: ensure we prefix correctly even if original already has path
-        // The spec says rewrite every variant reference <q>/playlist.m3u8 → absolute
-        // We already did.
+        const content = buffer
+          .toString('utf-8')
+          .replace(/(\d+p\/playlist\.m3u8)/g, `${base}/api/videos/${id}/hls/$1`)
         reply.header('Content-Type', 'application/vnd.apple.mpegurl')
+        reply.header('Cache-Control', 'no-cache')
         return reply.send(content)
       } catch (e) {
         return reply.status(404).send({ error: 'Manifest not found' })
@@ -54,33 +74,7 @@ export async function mediaRoutes(fastify: FastifyInstance) {
       const { id, quality } = request.params
       if (!UUID_REGEX.test(id)) return reply.status(400).send({ error: 'Invalid id' })
       if (!QUALITY_REGEX.test(quality)) return reply.status(400).send({ error: 'Invalid quality' })
-      const objectPath = `videos/${id}/hls/${quality}/playlist.m3u8`
-      try {
-        await statObject(objectPath)
-      } catch {
-        return reply.status(404).send({ error: 'Not found' })
-      }
-      try {
-        const buffer = await downloadFile(objectPath)
-        let content = buffer.toString('utf-8')
-        const base = getBaseUrl()
-        // rewrite each non-comment line (segment refs) to absolute URL
-        const lines = content.split('\n')
-        const rewritten = lines.map((line) => {
-          const trimmed = line.trim()
-          if (!trimmed || trimmed.startsWith('#')) return line
-          // segment reference - rewrite to absolute
-          // avoid double prefix if already absolute
-          if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) return line
-          // file name like segment_000.ts or similar
-          return `${base}/api/videos/${id}/hls/${quality}/${trimmed}`
-        })
-        content = rewritten.join('\n')
-        reply.header('Content-Type', 'application/vnd.apple.mpegurl')
-        return reply.send(content)
-      } catch {
-        return reply.status(404).send({ error: 'Not found' })
-      }
+      return sendRewrittenVariantPlaylist(reply, id, quality)
     }
   )
 
@@ -92,35 +86,14 @@ export async function mediaRoutes(fastify: FastifyInstance) {
       if (!UUID_REGEX.test(id)) return reply.status(400).send({ error: 'Invalid id' })
       if (!QUALITY_REGEX.test(quality)) return reply.status(400).send({ error: 'Invalid quality' })
       if (!FILE_REGEX.test(file)) return reply.status(400).send({ error: 'Invalid file' })
-      // If file is playlist.m3u8, handle rewrite as above for consistency
       if (file === 'playlist.m3u8') {
-        const objectPath = `videos/${id}/hls/${quality}/playlist.m3u8`
-        try {
-          await statObject(objectPath)
-        } catch {
-          return reply.status(404).send({ error: 'Not found' })
-        }
-        try {
-          const buffer = await downloadFile(objectPath)
-          let content = buffer.toString('utf-8')
-          const base = getBaseUrl()
-          const lines = content.split('\n')
-          const rewritten = lines.map((line) => {
-            const trimmed = line.trim()
-            if (!trimmed || trimmed.startsWith('#')) return line
-            if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) return line
-            return `${base}/api/videos/${id}/hls/${quality}/${trimmed}`
-          })
-          content = rewritten.join('\n')
-          reply.header('Content-Type', 'application/vnd.apple.mpegurl')
-          return reply.send(content)
-        } catch {
-          return reply.status(404).send({ error: 'Not found' })
-        }
+        return sendRewrittenVariantPlaylist(reply, id, quality)
       }
 
       const objectPath = `videos/${id}/hls/${quality}/${file}`
       try {
+        // stat first: getObject surfaces not-found on the stream, not as a
+        // rejected promise, so we couldn't map it to a 404 otherwise
         await statObject(objectPath)
       } catch {
         return reply.status(404).send({ error: 'Not found' })
@@ -129,6 +102,8 @@ export async function mediaRoutes(fastify: FastifyInstance) {
         const stream = await getObjectStream(objectPath)
         const contentType = file.endsWith('.ts') ? 'video/mp2t' : 'application/octet-stream'
         reply.header('Content-Type', contentType)
+        // segments are immutable VOD content
+        reply.header('Cache-Control', 'public, max-age=31536000, immutable')
         return reply.send(stream)
       } catch {
         return reply.status(404).send({ error: 'Not found' })
@@ -152,6 +127,7 @@ export async function mediaRoutes(fastify: FastifyInstance) {
       try {
         const stream = await getObjectStream(objectPath)
         reply.header('Content-Type', 'image/jpeg')
+        reply.header('Cache-Control', 'public, max-age=31536000, immutable')
         return reply.send(stream)
       } catch {
         return reply.status(404).send({ error: 'Not found' })

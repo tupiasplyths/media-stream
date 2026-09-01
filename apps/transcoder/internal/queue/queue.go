@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/media/transcoder/internal/config"
 	"github.com/redis/go-redis/v9"
 )
+
+const maxAttempts = 3
 
 type TranscodeJob struct {
 	VideoID    string   `json:"videoId"`
@@ -20,7 +23,8 @@ type TranscodeJob struct {
 
 type Queue struct {
 	client *redis.Client
-	ctx    context.Context
+	// tracks pending delayed requeues so Close doesn't drop them
+	requeueWg sync.WaitGroup
 }
 
 func New(cfg *config.Config) *Queue {
@@ -44,52 +48,64 @@ func New(cfg *config.Config) *Queue {
 	}
 	return &Queue{
 		client: client,
-		ctx:    context.Background(),
 	}
 }
 
-func (q *Queue) SetContext(ctx context.Context) {
-	q.ctx = ctx
-}
-
-func (q *Queue) WithContext(ctx context.Context) *Queue {
-	q.ctx = ctx
-	return q
-}
-
-func (q *Queue) HandleFailedJob(job *TranscodeJob) error {
-	if job.Attempts < 3 {
-		job.Attempts++
-		backoff := time.Duration(5*job.Attempts) * time.Second
-		log.Printf("Requeuing job %s (attempt %d) after %v", job.VideoID, job.Attempts, backoff)
-		time.Sleep(backoff)
-		data, err := json.Marshal(job)
-		if err != nil {
-			return err
-		}
-		return q.client.LPush(q.ctx, "transcode", data).Err()
-	}
+// HandleFailedJob requeues a failed job with backoff, or moves it to the dead
+// letter list once attempts are exhausted. It reports whether the job is final
+// (dead-lettered) so the caller can mark the video as failed.
+//
+// The delayed requeue runs off the consumer loop so the worker keeps processing
+// other jobs in the meantime. If the context is cancelled first (shutdown), the
+// job is requeued immediately with a live context so the popped job is not lost.
+func (q *Queue) HandleFailedJob(ctx context.Context, job *TranscodeJob) (final bool, err error) {
 	data, err := json.Marshal(job)
 	if err != nil {
-		return err
+		return false, err
 	}
-	log.Printf("Job %s exceeded max attempts, moving to dead letter", job.VideoID)
-	return q.client.LPush(q.ctx, "transcode:dead", data).Err()
+	if job.Attempts >= maxAttempts {
+		log.Printf("Job %s exceeded max attempts, moving to dead letter", job.VideoID)
+		// detached context: the dead-letter write must survive shutdown
+		return true, q.client.LPush(context.WithoutCancel(ctx), "transcode:dead", data).Err()
+	}
+
+	retry := *job
+	retry.Attempts++
+	backoff := time.Duration(5*retry.Attempts) * time.Second
+	log.Printf("Requeuing job %s (attempt %d/%d) in %v", job.VideoID, retry.Attempts, maxAttempts, backoff)
+
+	q.requeueWg.Add(1)
+	go func() {
+		defer q.requeueWg.Done()
+		timer := time.NewTimer(backoff)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			log.Printf("Shutting down, requeuing job %s immediately", job.VideoID)
+		}
+		// redis calls fail on a cancelled context, so detach it
+		pushCtx := context.WithoutCancel(ctx)
+		if err := q.client.LPush(pushCtx, "transcode", data).Err(); err != nil {
+			log.Printf("Failed to requeue job %s: %v", job.VideoID, err)
+		}
+	}()
+	return false, nil
 }
 
-func (q *Queue) PushRawToDead(payload string) error {
-	return q.client.LPush(q.ctx, "transcode:dead", payload).Err()
+func (q *Queue) PushRawToDead(ctx context.Context, payload string) error {
+	return q.client.LPush(ctx, "transcode:dead", payload).Err()
 }
 
-func (q *Queue) SubscribeTranscode() <-chan *TranscodeJob {
+func (q *Queue) SubscribeTranscode(ctx context.Context) <-chan *TranscodeJob {
 	jobs := make(chan *TranscodeJob)
 
 	go func() {
 		defer close(jobs)
 		for {
-			result, err := q.client.BRPop(q.ctx, 0, "transcode").Result()
+			result, err := q.client.BRPop(ctx, 0, "transcode").Result()
 			if err != nil {
-				if q.ctx.Err() != nil {
+				if ctx.Err() != nil {
 					log.Println("Queue context cancelled, stopping consumer")
 					return
 				}
@@ -105,7 +121,7 @@ func (q *Queue) SubscribeTranscode() <-chan *TranscodeJob {
 			var job TranscodeJob
 			if err := json.Unmarshal([]byte(payload), &job); err != nil {
 				log.Printf("Error unmarshaling job: %v, moving to dead letter", err)
-				if err2 := q.client.LPush(q.ctx, "transcode:dead", payload).Err(); err2 != nil {
+				if err2 := q.client.LPush(ctx, "transcode:dead", payload).Err(); err2 != nil {
 					log.Printf("Failed to push to dead letter: %v", err2)
 				}
 				continue
@@ -119,5 +135,16 @@ func (q *Queue) SubscribeTranscode() <-chan *TranscodeJob {
 }
 
 func (q *Queue) Close() {
+	// give pending delayed requeues a chance to land before closing redis
+	done := make(chan struct{})
+	go func() {
+		q.requeueWg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		log.Println("Timed out waiting for pending requeues")
+	}
 	q.client.Close()
 }

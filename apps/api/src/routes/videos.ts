@@ -26,14 +26,11 @@ function toPublicVideo(video: any, _baseUrl?: string) {
       const basename = (val as string).split('/').pop() || val
       thumbnails[key] = `${base}/api/videos/${id}/thumbnails/${basename}`
     }
-  } else if (video.thumbnails) {
-    // if null or other, keep as is? But convert to empty map if null -> keep null?
-    thumbnails = video.thumbnails
   }
   return {
     ...video,
     manifestUrl,
-    thumbnails: thumbnails ?? video.thumbnails,
+    thumbnails,
   }
 }
 
@@ -84,6 +81,9 @@ export async function videoRoutes(fastify: FastifyInstance) {
       }
 
       try {
+        // Storage first: if the DB delete then fails, the row points at
+        // missing objects (visible but broken). The reverse order would strand
+        // objects with no row left to reference them for cleanup.
         await deletePrefix(`videos/${request.params.id}`)
 
         await prisma.$transaction([

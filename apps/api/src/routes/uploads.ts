@@ -18,6 +18,11 @@ const CHUNK_SIZE = 5 * 1024 * 1024
 const MAX_FILE_SIZE = 10 * 1024 * 1024 * 1024 // 10GB
 const ALLOWED_MIMES = ['video/mp4', 'video/webm', 'video/quicktime', 'video/x-matroska']
 
+// Sessions currently being assembled. Guards against concurrent /complete
+// calls double-assembling and double-enqueueing transcode jobs. Safe because
+// the API runs as a single replica.
+const assemblingSessions = new Set<string>()
+
 export async function uploadRoutes(fastify: FastifyInstance) {
   fastify.post('/uploads/init', async (request: FastifyRequest, reply: FastifyReply) => {
     const data = initUploadSchema.parse(request.body)
@@ -89,37 +94,37 @@ export async function uploadRoutes(fastify: FastifyInstance) {
         return reply.status(400).send({ error: 'Invalid chunk index' })
       }
 
-      const chunk = await request.file()
+      const chunk = await request.file({ limits: { fileSize: CHUNK_SIZE } })
 
       if (!chunk) {
         return reply.status(400).send({ error: 'No chunk data' })
       }
 
-      const buffer = await chunk.toBuffer()
+      let buffer: Buffer
+      try {
+        buffer = await chunk.toBuffer()
+      } catch {
+        return reply.status(413).send({ error: `Chunk too large (max ${CHUNK_SIZE} bytes)` })
+      }
+
       await uploadFile(
         `temp/${request.params.id}/chunk_${chunkIndex}`,
         buffer,
         'application/octet-stream'
       )
 
-      // dedupe receivedChunks (read current array, only append if absent)
-      const current = (session.receivedChunks as number[]) || []
-      let updatedChunks: number[]
-      if (current.includes(chunkIndex)) {
-        updatedChunks = current
-      } else {
-        updatedChunks = [...current, chunkIndex]
-        await prisma.uploadSession.update({
-          where: { id: request.params.id },
-          data: {
-            receivedChunks: updatedChunks,
-          },
-        })
-      }
-
-      // fetch fresh for response? use updatedChunks
-      const fresh = await prisma.uploadSession.findUnique({ where: { id: request.params.id } })
-      const received = (fresh?.receivedChunks as number[]) || updatedChunks
+      // Atomic idempotent append: parallel chunk PUTs must not clobber each
+      // other's entries via read-modify-write (jsonb || dedupes via @>).
+      const marker = JSON.stringify([chunkIndex])
+      const rows = await prisma.$queryRaw<Array<{ receivedChunks: number[] }>>`
+        UPDATE "upload_sessions"
+        SET "receivedChunks" = CASE WHEN "receivedChunks" @> ${marker}::jsonb
+            THEN "receivedChunks"
+            ELSE "receivedChunks" || ${marker}::jsonb END
+        WHERE "id" = ${request.params.id}
+        RETURNING "receivedChunks"
+      `
+      const received = rows[0]?.receivedChunks ?? []
 
       return { received, total: session.totalChunks }
     }
@@ -135,70 +140,90 @@ export async function uploadRoutes(fastify: FastifyInstance) {
       if (!session) {
         return reply.status(404).send({ error: 'Session not found' })
       }
-
-      const received = (session.receivedChunks as number[]) || []
-      const missing: number[] = []
-      for (let i = 0; i < session.totalChunks; i++) {
-        if (!received.includes(i)) missing.push(i)
+      if (session.status === 'complete') {
+        return reply.status(400).send({ error: 'Session already complete' })
       }
-      if (missing.length > 0) {
-        return reply.status(400).send({ error: 'Missing chunks', missing })
+      if (assemblingSessions.has(request.params.id)) {
+        return reply.status(409).send({ error: 'Assembly already in progress' })
       }
+      assemblingSessions.add(request.params.id)
 
-      const sourcePath = `videos/${session.videoId}/source/original.mp4`
-      const partPaths = Array.from({ length: session.totalChunks }, (_, i) => `temp/${request.params.id}/chunk_${i}`)
-
-      // Try composeObjects; if fails fallback to streaming concat via getObjectStream piping into putObject stream
       try {
-        await composeObjects(sourcePath, partPaths)
-      } catch (e) {
-        // fallback streaming concat
+        const received = (session.receivedChunks as number[]) || []
+        const missing: number[] = []
+        for (let i = 0; i < session.totalChunks; i++) {
+          if (!received.includes(i)) missing.push(i)
+        }
+        if (missing.length > 0) {
+          return reply.status(400).send({ error: 'Missing chunks', missing })
+        }
+
+        const sourcePath = `videos/${session.videoId}/source/original.mp4`
+        const partPaths = Array.from({ length: session.totalChunks }, (_, i) => `temp/${request.params.id}/chunk_${i}`)
+
+        // Try composeObjects; if it fails, fall back to streaming the chunks
+        // through the API into a single object.
         try {
+          await composeObjects(sourcePath, partPaths)
+        } catch (e) {
           const BUCKET = process.env.MINIO_BUCKET!
           const pass = new PassThrough()
-          // Start putObject with unknown size (chunked)
-          const putPromise = (minioClient as any).putObject(BUCKET, sourcePath, pass, undefined, { 'Content-Type': 'video/mp4' })
-          for (let i = 0; i < partPaths.length; i++) {
-            const s = await getObjectStream(partPaths[i])
-            await new Promise<void>((resolve, reject) => {
-              s.on('error', reject)
-              s.on('end', resolve)
-              s.pipe(pass, { end: false })
-            })
+          const putPromise = Promise.resolve(
+            (minioClient as any).putObject(BUCKET, sourcePath, pass, undefined, { 'Content-Type': 'video/mp4' })
+          )
+          // If we bail out before the piping completes, settle putPromise so
+          // its rejection can never become an unhandledRejection.
+          putPromise.catch(() => {})
+          try {
+            for (let i = 0; i < partPaths.length; i++) {
+              const s = await getObjectStream(partPaths[i])
+              try {
+                await new Promise<void>((resolve, reject) => {
+                  s.on('error', reject)
+                  s.on('end', resolve)
+                  s.pipe(pass, { end: false })
+                })
+              } finally {
+                s.destroy()
+              }
+            }
+            pass.end()
+            await putPromise
+          } catch (fallbackErr) {
+            pass.destroy()
+            return reply.status(500).send({ error: 'Failed to assemble file' })
           }
-          pass.end()
-          await putPromise
-        } catch (fallbackErr) {
-          return reply.status(500).send({ error: 'Failed to assemble file' })
         }
-      }
 
-      await prisma.video.update({
-        where: { id: session.videoId },
-        data: { sourcePath, status: 'processing' },
-      })
-
-      try {
-        await addTranscodeJob({
-          videoId: session.videoId,
-          sourcePath,
-          qualities: ['480p', '720p', '1080p'],
-        })
-      } catch (err) {
         await prisma.video.update({
           where: { id: session.videoId },
-          data: { status: 'failed' },
+          data: { sourcePath, status: 'processing' },
         })
-        return reply.status(502).send({ error: 'Failed to enqueue transcode job' })
+
+        try {
+          await addTranscodeJob({
+            videoId: session.videoId,
+            sourcePath,
+            qualities: ['480p', '720p', '1080p'],
+          })
+        } catch (err) {
+          await prisma.video.update({
+            where: { id: session.videoId },
+            data: { status: 'failed' },
+          })
+          return reply.status(502).send({ error: 'Failed to enqueue transcode job' })
+        }
+
+        await deletePrefix(`temp/${request.params.id}`)
+        await prisma.uploadSession.update({
+          where: { id: request.params.id },
+          data: { status: 'complete' },
+        })
+
+        return { success: true, videoId: session.videoId }
+      } finally {
+        assemblingSessions.delete(request.params.id)
       }
-
-      await deletePrefix(`temp/${request.params.id}`)
-      await prisma.uploadSession.update({
-        where: { id: request.params.id },
-        data: { status: 'complete' },
-      })
-
-      return { success: true, videoId: session.videoId }
     }
   )
 

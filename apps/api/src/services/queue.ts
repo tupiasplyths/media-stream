@@ -1,4 +1,4 @@
-import { createRedisConnection, addTranscodeJob as queueAddTranscodeJob } from '@media/queue'
+import { createRedisConnection, addTranscodeJob as queueAddTranscodeJob, closeRedisConnection } from '@media/queue'
 import type { TranscodeJob } from '@media/types'
 
 const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379'
@@ -12,12 +12,7 @@ export async function addTranscodeJob(data: TranscodeJob & { attempts?: number }
 }
 
 export async function closeQueue(): Promise<void> {
-  const redis = getRedis()
-  try {
-    await redis.quit()
-  } catch {
-    // ignore if already closed
-  }
+  await closeRedisConnection()
 }
 
 // Re-export for health check usage

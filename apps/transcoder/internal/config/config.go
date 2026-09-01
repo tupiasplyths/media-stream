@@ -7,6 +7,7 @@ import (
 type Config struct {
 	DatabaseURL string
 	RedisURL    string
+	FfmpegBin   string
 	MinIO       MinIOConfig
 }
 
@@ -22,6 +23,7 @@ func Load() *Config {
 	return &Config{
 		DatabaseURL: getEnv("DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/media"),
 		RedisURL:    getEnv("REDIS_URL", "redis://localhost:6379"),
+		FfmpegBin:   getEnv("FFMPEG_BIN", "ffmpeg"),
 		MinIO: MinIOConfig{
 			Endpoint:  getEnv("MINIO_ENDPOINT", "localhost:9000"),
 			AccessKey: getEnv("MINIO_ACCESS_KEY", "minioadmin"),

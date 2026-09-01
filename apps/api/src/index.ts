@@ -10,6 +10,7 @@ import { mediaRoutes } from './routes/media'
 import { embedRoutes } from './routes/embed'
 import { ensureBucket } from './services/storage'
 import { closeQueue } from './services/queue'
+import { sweepExpiredUploadSessions } from './services/cleanup'
 import prisma from './db'
 import { createRedisConnection } from '@media/queue'
 import minioClient from './services/storage'
@@ -19,6 +20,18 @@ const fastify = Fastify({
 })
 
 const PORT = parseInt(process.env.API_PORT || '3001')
+
+// A dependency check must never hang the health endpoint (e.g. ioredis with
+// maxRetriesPerRequest:null never settles its ping while disconnected).
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`health check timed out after ${ms}ms`)), ms)
+    }),
+  ]).finally(() => clearTimeout(timer))
+}
 
 async function start() {
   // CORS
@@ -43,7 +56,7 @@ async function start() {
     let ok = true
 
     try {
-      await prisma.$queryRaw`SELECT 1`
+      await withTimeout(prisma.$queryRaw`SELECT 1`, 2000)
       checks.db = 'ok'
     } catch (e) {
       checks.db = 'fail'
@@ -52,7 +65,7 @@ async function start() {
 
     try {
       const redis = createRedisConnection(process.env.REDIS_URL || 'redis://localhost:6379')
-      await redis.ping()
+      await withTimeout(redis.ping(), 2000)
       checks.redis = 'ok'
     } catch (e) {
       checks.redis = 'fail'
@@ -61,7 +74,7 @@ async function start() {
 
     try {
       const bucket = process.env.MINIO_BUCKET || 'media-bucket'
-      const exists = await (minioClient as any).bucketExists(bucket)
+      const exists = await withTimeout((minioClient as any).bucketExists(bucket), 2000)
       checks.minio = exists ? 'ok' : 'fail'
       if (!exists) ok = false
     } catch (e) {
@@ -88,6 +101,7 @@ async function start() {
 
   const closeGracefully = async () => {
     try {
+      clearInterval(cleanupTimer)
       await fastify.close()
       await prisma.$disconnect()
       await closeQueue()
@@ -97,6 +111,13 @@ async function start() {
   }
   process.on('SIGINT', closeGracefully)
   process.on('SIGTERM', closeGracefully)
+
+  // reap abandoned uploads (temp/ chunk objects + session rows) hourly
+  const runSweep = () =>
+    sweepExpiredUploadSessions().catch((err) => fastify.log.warn({ err }, 'upload session sweep failed'))
+  runSweep()
+  const cleanupTimer = setInterval(runSweep, 60 * 60 * 1000)
+  cleanupTimer.unref()
 
   await fastify.listen({ port: PORT, host: '0.0.0.0' })
   console.log(`API server running on port ${PORT}`)

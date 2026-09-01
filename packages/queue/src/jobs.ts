@@ -17,9 +17,25 @@ export function createRedisConnection(url?: string): Redis {
   return redisSingleton
 }
 
-// For testing / graceful shutdown, allow resetting singleton
+// For testing: drop the singleton without waiting for a clean quit
 export function _resetRedisConnection() {
+  if (redisSingleton) {
+    redisSingleton.disconnect()
+    redisSingleton = null
+  }
+}
+
+// Graceful shutdown: quit the shared connection (if one was created) and
+// reset the singleton so a later createRedisConnection gets a live socket.
+export async function closeRedisConnection(): Promise<void> {
+  const redis = redisSingleton
   redisSingleton = null
+  if (!redis) return
+  try {
+    await redis.quit()
+  } catch {
+    redis.disconnect()
+  }
 }
 
 export async function addTranscodeJob(data: TranscodeJob & { attempts?: number }): Promise<number> {

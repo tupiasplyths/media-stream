@@ -1,9 +1,11 @@
 'use client'
 
-import { useState, useRef } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import Link from 'next/link'
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'
+
+const CHUNK_RETRIES = 3
 
 type UploadState = 'idle' | 'uploading' | 'finalizing' | 'done' | 'error'
 
@@ -46,6 +48,10 @@ function clearStoredSession(file: File) {
   localStorage.removeItem(storageKey(file))
 }
 
+function isAbortError(err: any) {
+  return err?.name === 'AbortError'
+}
+
 export default function UploadForm() {
   const [file, setFile] = useState<File | null>(null)
   const [state, setState] = useState<UploadState>('idle')
@@ -56,27 +62,35 @@ export default function UploadForm() {
   const [chunkSize, setChunkSize] = useState<number | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement>(null)
+  // Refs, not state: a double-click fires two handlers before the next render,
+  // so state alone can't guard against a second concurrent uploadFile run.
+  const inFlightRef = useRef(false)
+  const abortRef = useRef<AbortController | null>(null)
+
+  // Abort any in-flight upload when the component unmounts
+  useEffect(() => () => abortRef.current?.abort(), [])
+
+  const resetSelection = (f: File) => {
+    abortRef.current?.abort()
+    setFile(f)
+    setState('idle')
+    setProgress(0)
+    setError(null)
+    setVideoId(null)
+    setTotalChunks(0)
+    setChunkSize(null)
+  }
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files?.[0]) {
-      const f = e.target.files[0]
-      setFile(f)
-      setState('idle')
-      setProgress(0)
-      setError(null)
-      setVideoId(null)
+      resetSelection(e.target.files[0])
     }
   }
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault()
     if (e.dataTransfer.files?.[0]) {
-      const f = e.dataTransfer.files[0]
-      setFile(f)
-      setState('idle')
-      setProgress(0)
-      setError(null)
-      setVideoId(null)
+      resetSelection(e.dataTransfer.files[0])
     }
   }
 
@@ -85,8 +99,14 @@ export default function UploadForm() {
   }
 
   const uploadFile = async () => {
-    if (!file) return
+    if (!file || inFlightRef.current) return
+    inFlightRef.current = true
 
+    const ac = new AbortController()
+    abortRef.current = ac
+    const { signal } = ac
+
+    setState('uploading')
     setError(null)
 
     let sessionId: string | null = null
@@ -95,134 +115,156 @@ export default function UploadForm() {
     let serverTotalChunks: number = totalChunks
     let received: Set<number> = new Set()
 
-    // Resume check: if stored session exists, try to resume
-    const stored = getStoredSession(file)
-    if (stored) {
-      try {
-        const statusRes = await fetch(`${API_URL}/api/uploads/${stored.sessionId}/status`)
-        if (statusRes.ok) {
-          const statusData: StatusResponse = await statusRes.json()
-          if (statusData.status === 'pending') {
-            sessionId = statusData.sessionId
-            vid = stored.videoId
-            serverTotalChunks = statusData.totalChunks
-            setTotalChunks(statusData.totalChunks)
-            received = new Set(statusData.receivedChunks || [])
-            // try to keep chunkSize from storage if available
-            if (stored.chunkSize) {
-              serverChunkSize = stored.chunkSize
-              setChunkSize(stored.chunkSize)
-            } else if (serverTotalChunks > 0) {
-              // fallback: derive chunkSize
-              serverChunkSize = Math.ceil(file.size / serverTotalChunks)
-              setChunkSize(serverChunkSize)
+    try {
+      // Resume check: if a stored session exists, try to resume it
+      const stored = getStoredSession(file)
+      if (stored) {
+        try {
+          const statusRes = await fetch(`${API_URL}/api/uploads/${stored.sessionId}/status`, { signal })
+          if (statusRes.ok) {
+            const statusData: StatusResponse = await statusRes.json()
+            if (statusData.status === 'pending') {
+              sessionId = statusData.sessionId
+              vid = stored.videoId
+              serverTotalChunks = statusData.totalChunks
+              setTotalChunks(statusData.totalChunks)
+              received = new Set(statusData.receivedChunks || [])
+              // try to keep chunkSize from storage if available
+              if (stored.chunkSize) {
+                serverChunkSize = stored.chunkSize
+                setChunkSize(stored.chunkSize)
+              } else if (serverTotalChunks > 0) {
+                // fallback: derive chunkSize
+                serverChunkSize = Math.ceil(file.size / serverTotalChunks)
+                setChunkSize(serverChunkSize)
+              }
+              // update progress based on already received
+              const already = received.size
+              setProgress(serverTotalChunks ? Math.round((already / serverTotalChunks) * 100) : 0)
+            } else {
+              // complete/failed/expired -> init fresh
+              clearStoredSession(file)
             }
-            // update progress based on already received
-            const already = received.size
-            setProgress(serverTotalChunks ? Math.round((already / serverTotalChunks) * 100) : 0)
-          } else {
-            // complete/failed/expired -> clear and init fresh
+          } else if (statusRes.status === 404 || statusRes.status === 410) {
+            // session definitively gone -> init fresh
             clearStoredSession(file)
+          } else {
+            // transient server error: keep the stored session and init fresh;
+            // a successful init overwrites it anyway
           }
-        } else if (statusRes.status === 404) {
-          clearStoredSession(file)
-        } else {
-          clearStoredSession(file)
+        } catch (err) {
+          if (signal.aborted) throw err
+          // network error: the session may still be resumable later, so keep
+          // the stored session and fall through to a fresh init
         }
-      } catch {
-        // network error on status check -> clear and init fresh? Keep storage but treat as fresh init failure will be shown
-        clearStoredSession(file)
       }
-    }
 
-    // If no resumable session, init fresh
-    if (!sessionId) {
-      setState('uploading')
-      try {
-        const initRes = await fetch(`${API_URL}/api/uploads/init`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            fileName: file.name,
-            fileSize: file.size,
-            mimeType: file.type || 'video/mp4',
-          }),
-        })
-        if (!initRes.ok) {
-          const text = await initRes.text()
-          let msg = text
-          try {
-            const j = JSON.parse(text)
-            msg = j.error || j.message || text
-          } catch {}
-          throw new Error(msg || `Init failed (${initRes.status})`)
+      // If no resumable session, init fresh
+      if (!sessionId) {
+        try {
+          const initRes = await fetch(`${API_URL}/api/uploads/init`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              fileName: file.name,
+              fileSize: file.size,
+              mimeType: file.type || 'video/mp4',
+            }),
+            signal,
+          })
+          if (!initRes.ok) {
+            const text = await initRes.text()
+            let msg = text
+            try {
+              const j = JSON.parse(text)
+              msg = j.error || j.message || text
+            } catch {}
+            throw new Error(msg || `Init failed (${initRes.status})`)
+          }
+          const session: InitResponse = await initRes.json()
+          sessionId = session.sessionId
+          vid = session.videoId
+          serverChunkSize = session.chunkSize
+          serverTotalChunks = session.totalChunks
+          setChunkSize(session.chunkSize)
+          setTotalChunks(session.totalChunks)
+          setStoredSession(file, {
+            sessionId: session.sessionId,
+            videoId: session.videoId,
+            chunkSize: session.chunkSize,
+            totalChunks: session.totalChunks,
+          })
+          received = new Set()
+          setProgress(0)
+        } catch (err: any) {
+          if (signal.aborted) throw err
+          setState('error')
+          setError(err?.message || 'Failed to initialize upload')
+          return
         }
-        const session: InitResponse = await initRes.json()
-        sessionId = session.sessionId
-        vid = session.videoId
-        serverChunkSize = session.chunkSize
-        serverTotalChunks = session.totalChunks
-        setChunkSize(session.chunkSize)
-        setTotalChunks(session.totalChunks)
-        setStoredSession(file, {
-          sessionId: session.sessionId,
-          videoId: session.videoId,
-          chunkSize: session.chunkSize,
-          totalChunks: session.totalChunks,
-        })
-        received = new Set()
-        setProgress(0)
-      } catch (err: any) {
+      }
+
+      if (!sessionId || !vid || !serverChunkSize || !serverTotalChunks) {
         setState('error')
-        setError(err?.message || 'Failed to initialize upload')
+        setError('Upload session not initialized correctly')
         return
       }
-    } else {
-      setState('uploading')
-    }
 
-    if (!sessionId || !vid || !serverChunkSize || !serverTotalChunks) {
-      setState('error')
-      setError('Upload session not initialized correctly')
-      return
-    }
+      // Ensure storage is consistent (update if needed)
+      setStoredSession(file, { sessionId, videoId: vid, chunkSize: serverChunkSize, totalChunks: serverTotalChunks })
 
-    // Ensure storage is consistent (update if needed)
-    setStoredSession(file, { sessionId, videoId: vid, chunkSize: serverChunkSize, totalChunks: serverTotalChunks })
-
-    // Upload loop — skip received chunks
-    try {
+      // Upload loop — skip received chunks
       let uploadedCount = received.size
 
       for (let i = 0; i < serverTotalChunks; i++) {
+        if (signal.aborted) throw new DOMException('Upload aborted', 'AbortError')
         if (received.has(i)) continue
 
         const start = i * serverChunkSize
         const end = Math.min(start + serverChunkSize, file.size)
         const blob = file.slice(start, end)
 
-        const fd = new FormData()
-        fd.append('chunk', blob, 'chunk')
+        let res: Response | null = null
+        let lastErr: any = null
 
-        const res = await fetch(`${API_URL}/api/uploads/${sessionId}/chunk`, {
-          method: 'PUT',
-          headers: {
-            'X-Chunk-Index': String(i),
-          },
-          body: fd,
-        })
-
-        if (!res.ok) {
-          let msg = `Chunk ${i} failed (${res.status})`
+        for (let attempt = 0; attempt < CHUNK_RETRIES; attempt++) {
           try {
-            const text = await res.text()
-            const j = JSON.parse(text)
-            msg = j.error || j.message || text || msg
-          } catch {}
+            const fd = new FormData()
+            fd.append('chunk', blob, 'chunk')
+            res = await fetch(`${API_URL}/api/uploads/${sessionId}/chunk`, {
+              method: 'PUT',
+              headers: { 'X-Chunk-Index': String(i) },
+              body: fd,
+              signal,
+            })
+            if (res.ok) break
+            // client errors (except 408/429) won't succeed on retry
+            if (res.status < 500 && res.status !== 408 && res.status !== 429) break
+          } catch (err) {
+            if (signal.aborted) throw err
+            lastErr = err
+            res = null
+          }
+          if (attempt < CHUNK_RETRIES - 1) {
+            await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)))
+          }
+        }
+
+        if (!res || !res.ok) {
+          let msg = `Chunk ${i} failed${res ? ` (${res.status})` : ''}`
+          if (res) {
+            try {
+              const text = await res.text()
+              const j = JSON.parse(text)
+              msg = j.error || j.message || text || msg
+            } catch {}
+          } else if (lastErr) {
+            msg = `Chunk ${i} failed: ${lastErr.message || 'network error'}`
+          }
           throw new Error(msg)
         }
 
-        // Optionally sync received from response
+        // Sync received set from the server's response
         try {
           const chunkRes = await res.json()
           if (chunkRes.received && Array.isArray(chunkRes.received)) {
@@ -248,6 +290,7 @@ export default function UploadForm() {
       setState('finalizing')
       const completeRes = await fetch(`${API_URL}/api/uploads/${sessionId}/complete`, {
         method: 'POST',
+        signal,
       })
       if (!completeRes.ok) {
         let msg = `Complete failed (${completeRes.status})`
@@ -271,15 +314,17 @@ export default function UploadForm() {
       setProgress(100)
       clearStoredSession(file)
     } catch (err: any) {
+      if (signal.aborted || isAbortError(err)) {
+        // user picked a new file or the component unmounted; keep the stored
+        // session so the upload can be resumed later
+        return
+      }
       setState('error')
       setError(err?.message || 'Upload failed')
       // keep stored session for resume
+    } finally {
+      inFlightRef.current = false
     }
-  }
-
-  const handleRetry = () => {
-    setError(null)
-    uploadFile()
   }
 
   return (
@@ -294,7 +339,11 @@ export default function UploadForm() {
       </div>
 
       {file && state !== 'done' && (
-        <button onClick={uploadFile} disabled={state === 'uploading' || state === 'finalizing'} className="btn btn-primary upload-button">
+        <button
+          onClick={uploadFile}
+          disabled={state === 'uploading' || state === 'finalizing'}
+          className="btn btn-primary upload-button"
+        >
           {state === 'uploading' ? `Uploading... ${progress}%` : state === 'finalizing' ? 'Finalizing...' : state === 'error' ? 'Retry upload' : 'Upload'}
         </button>
       )}
@@ -309,9 +358,6 @@ export default function UploadForm() {
       {state === 'error' && error && (
         <div className="error-banner">
           <p>{error}</p>
-          <button onClick={handleRetry} className="btn btn-primary" style={{ marginTop: '0.5rem' }}>
-            Resume upload
-          </button>
         </div>
       )}
 

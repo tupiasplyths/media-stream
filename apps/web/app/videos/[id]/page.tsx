@@ -71,12 +71,17 @@ export default function VideoPage({ params }: { params: { id: string } }) {
       return
     }
 
+    // compare against the last poll result (not the frozen `video` closure),
+    // otherwise a changed manifest re-triggers setVideo on every tick
+    let lastSeen = { status: video.status, manifestUrl: video.manifestUrl }
+
     const poll = async () => {
       try {
         const res = await fetch(`${API_URL}/api/videos/${params.id}/status`)
         if (!res.ok) return
         const data: StatusRes = await res.json()
-        if (data.status !== video.status || data.manifestUrl !== video.manifestUrl) {
+        if (data.status !== lastSeen.status || data.manifestUrl !== lastSeen.manifestUrl) {
+          lastSeen = { status: data.status, manifestUrl: data.manifestUrl }
           setVideo((prev) => (prev ? { ...prev, status: data.status, manifestUrl: data.manifestUrl ?? prev.manifestUrl, title: data.title ?? prev.title } : prev))
           // if ready, fetch full video to get thumbnails/renditions
           if (data.status === 'ready') {
@@ -151,7 +156,7 @@ export default function VideoPage({ params }: { params: { id: string } }) {
           <h3>Renditions</h3>
           <ul>
             {video.renditions.map((r: any, idx: number) => (
-              <li key={idx}>{typeof r === 'string' ? r : r.name || r.resolution || r.height ? `${r.height || r.resolution || ''}p` : JSON.stringify(r)}</li>
+              <li key={r.filePath ?? idx}>{typeof r === 'string' ? r : r.quality || r.name || JSON.stringify(r)}</li>
             ))}
           </ul>
         </div>

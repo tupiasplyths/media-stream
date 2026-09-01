@@ -1,10 +1,12 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import VideoPlayer from '../../components/VideoPlayer'
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'
+
+const LIVE_POLL_INTERVAL = 5000
 
 interface Stream {
   id: string
@@ -29,10 +31,11 @@ export default function StreamsPage() {
   const [createError, setCreateError] = useState<string | null>(null)
   const [watchId, setWatchId] = useState<string | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const fetchStreams = async () => {
-    setLoading(true)
-    setError(null)
+  const fetchStreams = async (showLoading = true) => {
+    if (showLoading) setLoading(true)
+    if (showLoading) setError(null)
     try {
       const res = await fetch(`${API_URL}/api/streams`)
       if (!res.ok) {
@@ -42,14 +45,19 @@ export default function StreamsPage() {
       const data = await res.json()
       setStreams(Array.isArray(data) ? data : [])
     } catch (err: any) {
-      setError(err?.message || 'Network error')
+      // background polls fail silently — the next tick retries
+      if (showLoading) setError(err?.message || 'Network error')
     } finally {
-      setLoading(false)
+      if (showLoading) setLoading(false)
     }
   }
 
   useEffect(() => {
     fetchStreams()
+    // poll so a stream going live/offline shows up without a manual refresh
+    const interval = setInterval(() => fetchStreams(false), LIVE_POLL_INTERVAL)
+    return () => clearInterval(interval)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -91,7 +99,9 @@ export default function StreamsPage() {
         const t = await res.text().catch(() => '')
         throw new Error(t || `Delete failed (${res.status})`)
       }
-      setStreams((prev) => prev.filter((s) => s.id !== id))
+      // the API marks the stream ended (keeps history) — refresh instead of
+      // removing the row so it doesn't reappear on the next poll
+      fetchStreams(false)
       if (watchId === id) setWatchId(null)
       if (newStream?.id === id) setNewStream(null)
     } catch (err: any) {
@@ -99,11 +109,20 @@ export default function StreamsPage() {
     }
   }
 
+  const markCopied = (key: string) => {
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    setCopied(key)
+    copyTimerRef.current = setTimeout(() => setCopied(null), 1500)
+  }
+
+  useEffect(() => () => {
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+  }, [])
+
   const copy = async (text: string, key: string) => {
     try {
       await navigator.clipboard.writeText(text)
-      setCopied(key)
-      setTimeout(() => setCopied(null), 1500)
+      markCopied(key)
     } catch {
       // fallback
       const el = document.createElement('textarea')
@@ -112,8 +131,7 @@ export default function StreamsPage() {
       el.select()
       document.execCommand('copy')
       document.body.removeChild(el)
-      setCopied(key)
-      setTimeout(() => setCopied(null), 1500)
+      markCopied(key)
     }
   }
 
@@ -168,7 +186,7 @@ export default function StreamsPage() {
       {watchingStream && (
         <div className="watch-panel">
           <h3>Watching: {watchingStream.title}</h3>
-          <VideoPlayer src={watchingStream.playbackUrl} controls autoPlay />
+          <VideoPlayer src={watchingStream.playbackUrl} controls autoPlay muted />
           <button onClick={() => setWatchId(null)} className="btn btn-secondary" style={{ marginTop: '0.5rem' }}>Close player</button>
         </div>
       )}
@@ -178,7 +196,7 @@ export default function StreamsPage() {
       ) : error ? (
         <div className="error-banner">
           <p>{error}</p>
-          <button onClick={fetchStreams} className="btn btn-primary" style={{ marginTop: '0.5rem' }}>Retry</button>
+          <button onClick={() => fetchStreams()} className="btn btn-primary" style={{ marginTop: '0.5rem' }}>Retry</button>
         </div>
       ) : streams.length === 0 ? (
         <p>No streams yet</p>
@@ -194,7 +212,7 @@ export default function StreamsPage() {
               </div>
               <div className="stream-actions">
                 <button onClick={() => setWatchId(s.id)} className="btn btn-primary btn-sm">Watch</button>
-                <button onClick={() => handleDelete(s.id)} className="btn btn-danger btn-sm">End stream</button>
+                {!s.endedAt && <button onClick={() => handleDelete(s.id)} className="btn btn-danger btn-sm">End stream</button>}
               </div>
             </div>
           ))}

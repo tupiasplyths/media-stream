@@ -15,20 +15,23 @@ interface VideoPlayerProps {
 export default function VideoPlayer({ src, poster, autoplay, autoPlay, muted, controls = true }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const hlsRef = useRef<Hls | null>(null)
+  // Ref, not state: the hls.js error handler captures whatever was rendered
+  // when initHls ran, so a state flag would always read stale in there.
+  const networkRetryDoneRef = useRef(false)
   const [error, setError] = useState<string | null>(null)
-  const [networkRetryDone, setNetworkRetryDone] = useState(false)
 
   const shouldAutoplay = autoPlay ?? autoplay ?? false
 
+  // React's muted prop is unreliable on <video>; set the property directly
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.muted = muted ?? false
+  }, [muted])
+
   const reload = () => {
     setError(null)
-    setNetworkRetryDone(false)
-    // re-trigger effect by changing src via state? simpler: reload page's hls loading
-    // We force re-mount by updating a key via window location reload fallback
-    // Instead, we will manually re-init hls if videoRef exists
+    networkRetryDoneRef.current = false
     if (!videoRef.current) return
     const video = videoRef.current
-    // reset src and re-init
     video.removeAttribute('src')
     video.load()
     initHls()
@@ -42,15 +45,27 @@ export default function VideoPlayer({ src, poster, autoplay, autoPlay, muted, co
       hlsRef.current.destroy()
       hlsRef.current = null
     }
+    networkRetryDoneRef.current = false
     setError(null)
+
+    const video = videoRef.current
 
     if (Hls.isSupported()) {
       const hls = new Hls()
       hlsRef.current = hls
       hls.loadSource(src)
-      hls.attachMedia(videoRef.current)
+      hls.attachMedia(video)
 
       hls.on(Hls.Events.ERROR, (_event, data) => {
+        // A 4xx on the manifest means the stream/VOD is definitively gone —
+        // fail fast instead of waiting out hls.js's internal retry ladder.
+        const status = (data as any).response?.code as number | undefined
+        if (data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR && status && status >= 400 && status < 500) {
+          hls.destroy()
+          hlsRef.current = null
+          setError('Stream unavailable')
+          return
+        }
         if (!data.fatal) return
         // MEDIA_ERROR -> recover
         if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
@@ -61,14 +76,13 @@ export default function VideoPlayer({ src, poster, autoplay, autoPlay, muted, co
             // fall through
           }
         }
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-          if (!networkRetryDone) {
-            setNetworkRetryDone(true)
-            try {
-              hls.startLoad()
-              return
-            } catch {}
-          }
+        // NETWORK_ERROR -> retry loading exactly once
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && !networkRetryDoneRef.current) {
+          networkRetryDoneRef.current = true
+          try {
+            hls.startLoad()
+            return
+          } catch {}
         }
         // otherwise destroy and show error
         hls.destroy()
@@ -81,14 +95,11 @@ export default function VideoPlayer({ src, poster, autoplay, autoPlay, muted, co
           videoRef.current?.play().catch(() => {})
         })
       }
-
-      return () => {
-        hls.destroy()
-      }
-    } else if (videoRef.current.canPlayType('application/vnd.apple.mpegurl')) {
-      videoRef.current.src = src
+    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+      video.src = src
+      video.onerror = () => setError('Playback error')
       if (shouldAutoplay) {
-        videoRef.current.play().catch(() => {})
+        video.play().catch(() => {})
       }
     } else {
       setError('HLS not supported in this browser')
@@ -101,6 +112,9 @@ export default function VideoPlayer({ src, poster, autoplay, autoPlay, muted, co
       if (hlsRef.current) {
         hlsRef.current.destroy()
         hlsRef.current = null
+      }
+      if (videoRef.current) {
+        videoRef.current.onerror = null
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
